@@ -1,0 +1,58 @@
+streamlit==1.41.1
+streamlit-aggrid==0.3.4.post3
+pyvis==0.3.2
+requests==2.32.3
+pandas==2.2.3
+pillow==11.0.0
+python-dotenv==1.0.1
+# Web Framework
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+PyJWT==2.8.0
+passlib[bcrypt]==1.7.4
+aiosqlite
+# Database
+neo4j==5.27.0
+psycopg2-binary==2.9.10
+sqlalchemy==2.0.36
+alembic==1.15.1
+asyncpg==0.30.0
+aiosqlite==0.20.0
+
+# Task Queue
+celery==5.4.0
+redis==5.2.1
+flower==2.0.1
+
+# OSINT & Scraping
+requests==2.32.3
+aiohttp==3.11.11
+beautifulsoup4==4.12.3
+duckduckgo-search==7.1.0
+fake-useragent==2.0.3
+
+# Document Processing
+pdfplumber==0.11.4
+PyMuPDF==1.25.1
+Pillow==11.0.0
+pytesseract==0.3.13
+paddlepaddle>=2.6.0
+paddleocr>=2.7.0
+
+# Data & ML
+pandas>=2.2.3
+numpy>=1.26.4
+networkx>=3.4.2
+scikit-learn>=1.5.0
+
+# Utilities
+python-dotenv==1.0.1
+pydantic==2.10.4
+pydantic-settings==2.7.1
+email-validator==2.2.0
+phonenumbers==8.13.52
+python-dateutil==2.9.0.post0
+httpx==0.28.1
+tenacity==9.0.0
+
