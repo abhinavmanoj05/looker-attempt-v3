@@ -8,3 +8,5 @@ pydantic-settings
 requests
 joblib
 python-dotenv
+user-scanner
+phoneintel

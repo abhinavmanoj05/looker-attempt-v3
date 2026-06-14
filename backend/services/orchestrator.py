@@ -143,10 +143,26 @@ class IngestionOrchestrator:
                     geo_lat = payload["latitude"]
                     geo_lon = payload["longitude"]
                     geo_country = payload.get("country")
+                elif obs.source == "phoneintel" and payload.get("lat") and payload.get("lon"):
+                    try:
+                        geo_lat = float(payload["lat"])
+                        geo_lon = float(payload["lon"])
+                        geo_country = payload.get("country")
+                    except (ValueError, TypeError):
+                        pass
 
         # Deduplicate
         for k in raw_indicators:
             raw_indicators[k] = sorted(list(set(raw_indicators[k])))
+
+        # Aggregate resolved images (strictly from whatsmyname username observations)
+        resolved_images = []
+        for entity in resolved_entities:
+            for obs in entity.observations:
+                if obs.source.startswith("whatsmyname"):
+                    payload = obs.raw_payload or {}
+                    if payload.get("image_url") and payload["image_url"] not in resolved_images:
+                        resolved_images.append(payload["image_url"])
 
         associated_email = raw_indicators["email"][0] if raw_indicators["email"] else None
 
@@ -170,6 +186,7 @@ class IngestionOrchestrator:
             "observation_state": "observed" if resolved_entities else "unresolved",
             "source_reliability": 0.85 if resolved_entities else 0.0,
             "associated_email": associated_email,
+            "resolved_images": resolved_images,
             "shared_identifiers": raw_indicators["email"] + raw_indicators["username"],
             "shared_contacts": raw_indicators["phone"],
             "shared_infrastructure": raw_indicators["domain"] + raw_indicators["ip"],
@@ -177,7 +194,7 @@ class IngestionOrchestrator:
             "source_query": value,
             "collection_errors": [],
             "source_hits": source_hits,
-            "collector_hits": source_hits if normalized_selector == "username" else [],
+            "collector_hits": source_hits,
             "resolved_entities": resolved_entities,
             "implicit_links": implicit_links,
             "public_sources": {s["source"]: s["url"] for s in source_hits if s.get("url")},

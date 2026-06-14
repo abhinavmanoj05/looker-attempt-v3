@@ -127,7 +127,64 @@ class PhoneCollector(BaseCollector):
                 raw_payload={"country": country, "digits": digits}
             ))
 
-        # 2. DuckDuckGo Search Mentions
+        # 2. Integration with phoneintel OSINT library
+        import io
+        from contextlib import redirect_stdout
+        from phoneintel.src.utils import PhoneIntel
+
+        phone_query = clean_val
+        if not phone_query.startswith("+"):
+            phone_query = f"+{phone_query}"
+
+        f = io.StringIO()
+        try:
+            with redirect_stdout(f):
+                pi = PhoneIntel(phone_query)
+            report = f.getvalue()
+        except Exception as e:
+            logger.warning(f"phoneintel lookup failed: {e}")
+            report = ""
+            pi = None
+
+        if pi:
+            ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+            clean_report = ansi_escape.sub('', report)
+
+            carrier = ansi_escape.sub('', pi.carrier_name or "").strip()
+            country = pi.country or "Unknown"
+            area = pi.area or "Unknown"
+
+            instagram_registered = "INSTAGRAM ACCOUNT REGISTERED: YES" in clean_report
+
+            payload = {
+                "country": country,
+                "area": area,
+                "carrier": carrier,
+                "instagram_registered": instagram_registered,
+                "raw_report": clean_report,
+                "lat": pi.lat,
+                "lon": pi.lon
+            }
+            country_name = (pi.country or "").lower().strip()
+            iso_map = {
+                "india": "in", "united states": "us", "united kingdom": "gb", "canada": "ca", "australia": "au",
+                "france": "fr", "germany": "de", "italy": "it", "spain": "es", "brazil": "br", "japan": "jp",
+                "china": "cn", "russia": "ru", "south africa": "za", "mexico": "mx", "argentina": "ar"
+            }
+            code = iso_map.get(country_name)
+            if code:
+                payload["image_url"] = f"https://flagcdn.com/w160/{code}.png"
+
+            observations.append(RawObservation(
+                entity_type="phone",
+                value=clean_val,
+                source="phoneintel",
+                confidence=0.9,
+                evidence_text=f"Phone OSINT check. Carrier: {carrier}, Region: {area}, Country: {country}. Instagram account registered: {'Yes' if instagram_registered else 'No'}",
+                raw_payload=payload
+            ))
+
+        # 3. DuckDuckGo Search Mentions
         try:
             # Search both the raw clean and formatting versions
             quoted = requests.utils.quote(f'"{phone}"')

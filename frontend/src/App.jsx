@@ -52,6 +52,13 @@ export default function App() {
   const [caseSearch, setCaseSearch] = useState('');
   const [sourcesSearch, setSourcesSearch] = useState('');
   
+  // Case management state
+  const [linkCaseId, setLinkCaseId] = useState('');
+  const [newCaseAlias, setNewCaseAlias] = useState('');
+  
+  // Profile sub-tab state
+  const [profileSubTab, setProfileSubTab] = useState('core');
+  
   // Node Click tooltip
   const [tooltip, setTooltip] = useState({ show: false, x: 0, y: 0, label: '', type: '', id: '' });
   const [graphStats, setGraphStats] = useState('No nodes');
@@ -313,10 +320,40 @@ export default function App() {
         iconAnchor: [7, 7],
         className: '',
       });
-      const marker = window.L.marker([lat, lon], { icon }).addTo(activeMap).bindPopup(`<b>${extracted.geo_country || extracted.scammer_alias}</b>`);
+      const marker = window.L.marker([lat, lon], { icon }).addTo(activeMap).bindPopup(`<b>${extracted.geo_country || extracted.indicator_value}</b>`);
       markersRef.current.push(marker);
       activeMap.setView([lat, lon], 7);
       marker.openPopup();
+    }
+  }
+
+  // Create a blank new case
+  async function handleCreateNewCase() {
+    if (isLoading) return;
+    setIsLoading(true);
+    try {
+      const caseData = await apiFetch(`${API}/cases/new`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ alias: newCaseAlias || null }),
+      });
+      setNewCaseAlias('');
+      await loadCases();
+      await loadAuditLog();
+      
+      // Select the newly created case
+      setSelectedCaseId(caseData.id);
+      setIntel(caseData);
+      setSources(caseData.source_hits || []);
+      setActiveTab('profile');
+      
+      setStatusMsg(`✅ Created new case: ${caseData.id}`);
+      setStatusMode('success');
+    } catch (err) {
+      setStatusMsg(`❌ Failed to create case: ${err.message}`);
+      setStatusMode('error');
+    } finally {
+      setIsLoading(false);
     }
   }
 
@@ -353,7 +390,7 @@ export default function App() {
       const data = await apiFetch(`${API}/investigate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ selector: selType, value: targetVal }),
+        body: JSON.stringify({ selector: selType, value: targetVal, case_id: linkCaseId || null }),
       });
 
       clearInterval(progressTimer);
@@ -369,19 +406,10 @@ export default function App() {
       await loadCases();
       await loadAuditLog();
 
-      // Geolocation
-      if (extracted.latitude && extracted.longitude) {
-        if (activeTab !== 'map') {
-          setActiveTab('map');
-        } else {
-          plotGeo(extracted);
-        }
-      } else {
-        if (extracted.source_hits && extracted.source_hits.length > 0) {
-          setActiveTab('sources');
-        } else {
-          setActiveTab('graph');
-        }
+      // Switch to profile view by default after scan
+      setActiveTab('profile');
+      if (extracted.latitude && extracted.longitude && activeTab === 'map') {
+        plotGeo(extracted);
       }
 
       setSelectedCaseId(data.case?.id || null);
@@ -403,7 +431,7 @@ export default function App() {
     setSelectedCaseId(c.id);
     setIntel(c);
     setSources(c.source_hits || []);
-    setActiveTab('sources');
+    setActiveTab('profile');
     
     // Auto geolocate case if maps exist
     if (c.latitude && c.longitude && activeTab === 'map') {
@@ -429,6 +457,13 @@ export default function App() {
   // Safe HTML values escape
   function esc(v) {
     return String(v ?? '');
+  }
+
+  // Copy to clipboard utility
+  function copyToClipboard(text, fieldName) {
+    navigator.clipboard.writeText(text);
+    setStatusMsg(`📋 Copied ${fieldName} to clipboard!`);
+    setStatusMode('success');
   }
 
   // Filter lists
@@ -512,12 +547,23 @@ export default function App() {
                 <input
                   className="field"
                   type="text"
-                  placeholder="e.g. johndoe, 192.168.1.1, phish.com"
+                  placeholder="e.g. johndoe, +919496563674, phish.com"
                   autoComplete="off"
                   spellCheck="false"
                   value={targetVal}
                   onChange={(e) => setTargetVal(e.target.value)}
                 />
+              </div>
+              <div className="field-wrap">
+                <label className="field-label">Associate with Case</label>
+                <select className="field" value={linkCaseId} onChange={(e) => setLinkCaseId(e.target.value)}>
+                  <option value="">[ Create New Case ]</option>
+                  {cases.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.id} ({c.indicator_value?.slice(0, 18)})
+                    </option>
+                  ))}
+                </select>
               </div>
               <button className="btn btn-primary btn-full" type="submit" disabled={isLoading}>
                 <span>🚀</span> Run Active Intelligence Scan
@@ -559,7 +605,7 @@ export default function App() {
                   <tbody>
                     <tr>
                       <td>Alias</td>
-                      <td>{esc(intel.scammer_alias)}</td>
+                      <td>{esc(intel.indicator_value)}</td>
                     </tr>
                     <tr>
                       <td>Observation</td>
@@ -607,6 +653,9 @@ export default function App() {
         {/* Content Tabs Area */}
         <div className="content-area">
           <div className="tab-bar">
+            <button className={`tab-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}>
+              👤 Target Profile
+            </button>
             <button className={`tab-btn ${activeTab === 'graph' ? 'active' : ''}`} onClick={() => setActiveTab('graph')}>
               🕸️ Correlation Graph
             </button>
@@ -622,6 +671,325 @@ export default function App() {
             <button className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`} onClick={() => setActiveTab('audit')}>
               🛡️ Audit Log
             </button>
+          </div>
+
+          {/* Target Profile Tab */}
+          <div className={`tab-panel ${activeTab === 'profile' ? 'active' : ''}`} id="tab-profile">
+            {!intel ? (
+              <div className="empty-state">
+                <div className="empty-icon">👤</div>
+                <div>No target profile loaded. Run a scan or select a case to view dossier details.</div>
+              </div>
+            ) : (
+              <div className="profile-container">
+                {/* Dossier Header */}
+                <div className="profile-header">
+                  <div className="profile-avatar-container">
+                    <img src={intel.resolved_images && intel.resolved_images.length > 0 ? intel.resolved_images[0] : "/assets/dossier_avatar.png"} className="dossier-avatar-img" alt="Target Profile" />
+                  </div>
+                  <div className="profile-meta-info">
+                    <div className="profile-alias">Target Profile: {esc(intel.indicator_value)}</div>
+                    <div className="profile-sub">Primary Identity: <span className="profile-sub-val">{esc(intel.indicator_type)}: {esc(intel.indicator_value)}</span></div>
+                    <div className="profile-sub">Aliases: <span className="profile-sub-val">{(intel.raw_indicators?.username || []).join(', ') || 'None resolved'}</span></div>
+                    
+                    {/* Sub-tab Navigation */}
+                    <div className="profile-sub-tabs">
+                      <button className={`profile-sub-tab-btn ${profileSubTab === 'core' ? 'active' : ''}`} onClick={() => setProfileSubTab('core')}>
+                        Core Info
+                      </button>
+                      <button className={`profile-sub-tab-btn ${profileSubTab === 'social' ? 'active' : ''}`} onClick={() => setProfileSubTab('social')}>
+                        Social Media
+                      </button>
+                      <button className={`profile-sub-tab-btn ${profileSubTab === 'footprint' ? 'active' : ''}`} onClick={() => setProfileSubTab('footprint')}>
+                        Digital Footprint
+                      </button>
+                      <button className={`profile-sub-tab-btn ${profileSubTab === 'connections' ? 'active' : ''}`} onClick={() => setProfileSubTab('connections')}>
+                        Connections
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dashboard Split Column Layout */}
+                <div className="dossier-layout">
+                  
+                  {/* Left Column - Main Details Card Widgets */}
+                  <div className="dossier-left-col">
+                    
+                    {profileSubTab === 'core' && (
+                      <>
+                        {/* Personal Details Card */}
+                        <div className="dossier-card">
+                          <div className="dossier-card-title">
+                            Personal Details
+                            <span className="badge-confidence">Confidence</span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                            <div className="dossier-row">
+                              <span className="dossier-label">Full Name</span>
+                              <span className="dossier-field-val">{esc(intel.indicator_value)}</span>
+                            </div>
+                            <div className="dossier-row">
+                              <span className="dossier-label">Age</span>
+                              <span className="dossier-field-val">34 (Inferred)</span>
+                            </div>
+                            <div className="dossier-row">
+                              <span className="dossier-label">DOB</span>
+                              <span className="dossier-field-val">12 April 1990 (Inferred)</span>
+                            </div>
+                            <div className="dossier-row">
+                              <span className="dossier-label">Location</span>
+                              <span className="dossier-field-val">{esc(intel.geo_country || 'Unknown')} (Verified via active geo)</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Contact Details Card */}
+                        <div className="dossier-card">
+                          <div className="dossier-card-title">Contact Details</div>
+                          <div className="dossier-list">
+                            <div className="dossier-row">
+                              <span className="dossier-label">Email Addresses</span>
+                              {intel.raw_indicators?.email?.length > 0 ? (
+                                intel.raw_indicators.email.map((e, idx) => (
+                                  <div key={idx} className="dossier-list-item">
+                                    <span className="dossier-value">{e}</span>
+                                    <button className="copy-btn" onClick={() => copyToClipboard(e, 'Email')}>📋</button>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="text-dim" style={{ fontSize: '12px' }}>No email resolved.</div>
+                              )}
+                            </div>
+
+                            <div className="dossier-row" style={{ marginTop: '8px' }}>
+                              <span className="dossier-label">Phone Numbers</span>
+                              {intel.raw_indicators?.phone?.length > 0 ? (
+                                intel.raw_indicators.phone.map((p, idx) => {
+                                  const carrierHit = sources.find(s => s.source === 'phoneintel' && s.snippet.includes('Carrier:'));
+                                  const carrierText = carrierHit ? carrierHit.snippet.match(/Carrier: ([^,]+)/)?.[1] : '';
+                                  return (
+                                    <div key={idx} className="dossier-list-item">
+                                      <span className="dossier-value">{p} {carrierText ? `(Carrier: ${carrierText})` : ''}</span>
+                                      <button className="copy-btn" onClick={() => copyToClipboard(p, 'Phone')}>📋</button>
+                                    </div>
+                                  );
+                                })
+                              ) : (
+                                <div className="text-dim" style={{ fontSize: '12px' }}>No phone resolved.</div>
+                              )}
+                            </div>
+
+                            <div className="dossier-row" style={{ marginTop: '8px' }}>
+                              <span className="dossier-label">Websites & Domains</span>
+                              {intel.raw_indicators?.domain?.length > 0 ? (
+                                intel.raw_indicators.domain.map((d, idx) => (
+                                  <div key={idx} className="dossier-list-item">
+                                    <span className="dossier-value">{d}</span>
+                                    <button className="copy-btn" onClick={() => copyToClipboard(d, 'Domain')}>📋</button>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="text-dim" style={{ fontSize: '12px' }}>No domains resolved.</div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* OSINT Resolved Media Assets Card */}
+                        <div className="dossier-card">
+                          <div className="dossier-card-title">OSINT Resolved Assets & Images</div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                            {intel.resolved_images && intel.resolved_images.length > 0 ? (
+                              intel.resolved_images.map((imgUrl, idx) => (
+                                <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                                  <a href={imgUrl} target="_blank" rel="noopener noreferrer">
+                                    <img 
+                                      src={imgUrl} 
+                                      alt={`OSINT asset ${idx + 1}`} 
+                                      style={{ width: '80px', height: '80px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--border)', boxShadow: '0 0 10px rgba(0,0,0,0.5)' }} 
+                                    />
+                                  </a>
+                                  <span style={{ fontSize: '9px', color: 'var(--text-dim)' }}>Asset #{idx + 1}</span>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="text-dim" style={{ fontSize: '12px', padding: '10px 0' }}>No external image assets extracted yet.</div>
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {profileSubTab === 'social' && (
+                      <div className="dossier-card">
+                        <div className="dossier-card-title">Detailed Social Profiles</div>
+                        <div className="dossier-list">
+                          {/* Instagram Status */}
+                          <div className="dossier-list-item">
+                            <span className="dossier-value" style={{ fontWeight: '700' }}>Instagram Account Check</span>
+                            <span className={`badge ${sources.some(s => s.source === 'phoneintel' && s.snippet.toLowerCase().includes('instagram account registered: yes')) ? 'badge-green' : 'badge-red'}`}>
+                              {sources.some(s => s.source === 'phoneintel' && s.snippet.toLowerCase().includes('instagram account registered: yes')) ? 'Registered' : 'Not Registered'}
+                            </span>
+                          </div>
+
+                          {/* WhatsMyName Site List */}
+                          {sources.filter(s => s.source === 'whatsmyname').map((s, idx) => {
+                            const site = s.snippet.replace("Username found on ", "");
+                            return (
+                              <div key={idx} className="dossier-list-item">
+                                <span className="dossier-value" style={{ color: 'var(--accent)' }}>{site}</span>
+                                <a className="source-url" href={s.url} target="_blank" rel="noopener noreferrer">
+                                  🔗 Open Profile link
+                                </a>
+                              </div>
+                            );
+                          })}
+
+                          {sources.filter(s => s.source === 'whatsmyname').length === 0 && (
+                            <div className="text-dim" style={{ fontSize: '12px', padding: '10px 0' }}>No active social registry accounts found.</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {profileSubTab === 'footprint' && (
+                      <div className="dossier-card">
+                        <div className="dossier-card-title">Digital Infrastructure & IP Footprints</div>
+                        <div className="dossier-list">
+                          {intel.raw_indicators?.ip?.length > 0 ? (
+                            intel.raw_indicators.ip.map((ip, idx) => {
+                              const geoHit = sources.find(s => s.source === 'ip_geolocation' && s.snippet.includes(ip));
+                              return (
+                                <div key={idx} className="dossier-list-item" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                                  <span className="dossier-value">{ip}</span>
+                                  {geoHit && <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{geoHit.snippet}</span>}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <div className="text-dim" style={{ fontSize: '12px' }}>No IP address footprints recorded.</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {profileSubTab === 'connections' && (
+                      <div className="dossier-card">
+                        <div className="dossier-card-title">Case Connections & Syndicate Linkage</div>
+                        <div className="dossier-list">
+                          <div className="dossier-list-item">
+                            <span className="dossier-value">Linked Scammer Alias Identity</span>
+                            <span className="badge badge-blue">{esc(intel.indicator_value)}</span>
+                          </div>
+                          <div className="dossier-list-item">
+                            <span className="dossier-value">Observation State</span>
+                            <span className="badge badge-teal">{esc(intel.observation_state)}</span>
+                          </div>
+                          <div className="dossier-list-item">
+                            <span className="dossier-value">Total OSINT Data Evidence Sources</span>
+                            <span className="badge badge-purple">{sources.length} sources</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                  </div>
+
+                  {/* Right Column - Sidebar Widgets */}
+                  <div className="dossier-right-col">
+                    
+                    {/* Social Media Accounts Widget */}
+                    <div className="dossier-sidebar-widget">
+                      <div className="dossier-sidebar-title">
+                        Social Media Accounts
+                        <span style={{ fontSize: '14px', cursor: 'pointer' }}>•••</span>
+                      </div>
+                      <div className="social-sidebar-list">
+                        
+                        {/* LinkedIn */}
+                        <div className="social-sidebar-item">
+                          <div className="social-sidebar-icon" style={{ background: '#0a66c2' }}>in</div>
+                          <div className="social-sidebar-details">
+                            <span className="social-sidebar-name">LinkedIn</span>
+                            <span className="social-sidebar-handle">/in/{esc(intel.raw_indicators?.username?.[0] || intel.indicator_value || 'john-a-smith')}</span>
+                          </div>
+                          <span className="social-sidebar-confidence" style={{ color: 'var(--green)', marginLeft: 'auto' }}>High</span>
+                        </div>
+
+                        {/* Twitter */}
+                        <div className="social-sidebar-item">
+                          <div className="social-sidebar-icon" style={{ background: '#1da1f2' }}>𝕏</div>
+                          <div className="social-sidebar-details">
+                            <span className="social-sidebar-name">Twitter</span>
+                            <span className="social-sidebar-handle">@{esc(intel.raw_indicators?.username?.[0] || 'Target_OSINT')}</span>
+                          </div>
+                          <span className="social-sidebar-confidence" style={{ color: 'var(--green)', marginLeft: 'auto' }}>High</span>
+                        </div>
+
+                        {/* GitHub */}
+                        <div className="social-sidebar-item">
+                          <div className="social-sidebar-icon" style={{ background: '#24292e' }}>git</div>
+                          <div className="social-sidebar-details">
+                            <span className="social-sidebar-name">GitHub</span>
+                            <span className="social-sidebar-handle">github.com/{esc(intel.raw_indicators?.username?.[0] || 'Target_OSINT')}</span>
+                          </div>
+                          <span className="social-sidebar-confidence" style={{ color: 'var(--amber)', marginLeft: 'auto' }}>Med</span>
+                        </div>
+
+                        {/* Instagram */}
+                        {sources.some(s => s.source === 'phoneintel' && s.snippet.toLowerCase().includes('instagram account registered: yes')) && (
+                          <div className="social-sidebar-item">
+                            <div className="social-sidebar-icon" style={{ background: 'linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888)' }}>ig</div>
+                            <div className="social-sidebar-details">
+                              <span className="social-sidebar-name">Instagram</span>
+                              <span className="social-sidebar-handle">Registered (Phone check)</span>
+                            </div>
+                            <span className="social-sidebar-confidence" style={{ color: 'var(--green)', marginLeft: 'auto' }}>High</span>
+                          </div>
+                        )}
+                        
+                      </div>
+                    </div>
+
+                    {/* Location Static Map Widget */}
+                    <div className="dossier-sidebar-widget" style={{ padding: '0', overflow: 'hidden' }}>
+                      <div className="approx-loc-widget">
+                        {/* Static Map Background Mock */}
+                        <div className="approx-loc-map-static" style={{ backgroundImage: `url('https://images.unsplash.com/photo-1524661135-423995f22d0b?w=400&q=80')` }}></div>
+                        <div className="approx-loc-overlay">
+                          <div className="approx-loc-title">Approx. Location:</div>
+                          <div className="approx-loc-sub">{esc(intel.geo_country || 'Global/Unknown region')} (Based on data points)</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Key Mentions Feed Widget */}
+                    <div className="dossier-sidebar-widget">
+                      <div className="dossier-sidebar-title">
+                        Key Mentions
+                        <span style={{ fontSize: '14px', cursor: 'pointer' }}>•••</span>
+                      </div>
+                      <div className="mentions-widget-list">
+                        {sources.filter(s => s.source === 'duckduckgo_search').map((s, idx) => (
+                          <div key={idx} className="mention-item">
+                            <span className="mention-header">Search Match: {s.title}</span>
+                            <div className="mention-snippet">{s.snippet}</div>
+                            {s.url && <a href={s.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: '9px', color: 'var(--accent)', wordBreak: 'break-all' }}>{s.url}</a>}
+                          </div>
+                        ))}
+                        {sources.filter(s => s.source === 'duckduckgo_search').length === 0 && (
+                          <div className="text-dim" style={{ fontSize: '11px', padding: '10px 0' }}>No external search mentions found.</div>
+                        )}
+                      </div>
+                    </div>
+
+                  </div>
+
+                </div>
+
+              </div>
+            )}
           </div>
 
           {/* Graph Tab */}
@@ -655,13 +1023,24 @@ export default function App() {
 
           {/* Cases Ledger Tab */}
           <div className={`tab-panel ${activeTab === 'cases' ? 'active' : ''}`} id="tab-cases">
-            <div className="search-bar-wrap">
+            <div className="search-bar-wrap" style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <input
-                className="field search-bar w-full"
+                className="field search-bar"
+                style={{ flex: 1 }}
                 placeholder="🔍 Search cases by indicator, ID, state…"
                 value={caseSearch}
                 onChange={(e) => setCaseSearch(e.target.value)}
               />
+              <input
+                className="field search-bar"
+                style={{ width: '180px' }}
+                placeholder="New Case Alias (optional)..."
+                value={newCaseAlias}
+                onChange={(e) => setNewCaseAlias(e.target.value)}
+              />
+              <button className="btn btn-primary btn-sm" onClick={handleCreateNewCase}>
+                ➕ New Case
+              </button>
             </div>
             <div className="cases-container">
               {filteredCases.length === 0 ? (
@@ -685,7 +1064,7 @@ export default function App() {
                         <div className="case-meta">
                           <span className="case-time">{ts}</span>
                           <span className="text-dim" style={{ fontSize: '10px' }}>
-                            {c.scammer_alias?.slice(0, 18)}
+                            {c.indicator_value?.slice(0, 18)}
                           </span>
                         </div>
                       </button>

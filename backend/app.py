@@ -8,7 +8,7 @@ import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import joblib
 import uvicorn
@@ -20,6 +20,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+# pyrefly: ignore [missing-import]
 from neo4j import GraphDatabase
 from pydantic import BaseModel, Field
 from sklearn.linear_model import SGDClassifier
@@ -128,6 +129,48 @@ def _next_case_id() -> str:
 class TargetQuery(BaseModel):
     selector: str = Field(..., examples=["Username", "Phone Number", "Crypto Wallet", "Telegram Handle", "IP Address", "UPI ID", "Email", "Domain"])
     value: str = Field(..., min_length=1)
+    case_id: Optional[str] = None
+
+
+class NewCasePayload(BaseModel):
+    alias: str = Field(None, description="Optional custom scammer alias/name")
+
+
+@app.post("/api/cases/new")
+async def create_blank_case(payload: NewCasePayload, request: Request):
+    _require_api_key(request)
+    cid = _next_case_id()
+    alias = payload.alias.strip() if payload.alias else f"case-{cid.split('-')[1]}"
+    case_entry = {
+        "id": cid,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "indicator_type": "Manual",
+        "indicator_value": alias,
+        "scammer_alias": alias,
+        "associated_email": None,
+        "confidence_score": 1.0,
+        "is_linked": False,
+        "observation_state": "inferred",
+        "source_reliability": 0.0,
+        "public_sources": {},
+        "source_hits": [],
+        "collector_hits": [],
+        "raw_indicators": {
+            "username": [],
+            "email": [],
+            "domain": [],
+            "phone": [],
+            "ip": [],
+            "upi": [],
+            "crypto": []
+        },
+        "resolved_images": []
+    }
+    with CASE_LOCK:
+        CASE_LEDGER.insert(0, case_entry)
+        _persist_case_ledger()
+    _append_audit("case_created", case_entry)
+    return case_entry
 
 
 
@@ -149,6 +192,7 @@ def _record_case(query, extracted_data):
         "source_hits": extracted_data.get("source_hits", []),
         "collector_hits": extracted_data.get("collector_hits", []),
         "raw_indicators": extracted_data.get("raw_indicators", {}),
+        "resolved_images": extracted_data.get("resolved_images", []),
     }
     with CASE_LOCK:
         CASE_LEDGER.insert(0, case_entry)
@@ -200,8 +244,18 @@ async def investigate_entity(query: TargetQuery, background_tasks: BackgroundTas
     orchestrator = IngestionOrchestrator()
     extracted_data = orchestrator.run(query.selector, query.value)
     
-    # 2. Generate graph nodes and edges via CorrelationEngine
-    subject_id = extracted_data["scammer_alias"]
+    # 2. Check if merging into an existing case
+    existing_case = None
+    if query.case_id:
+        with CASE_LOCK:
+            for c in CASE_LEDGER:
+                if c["id"] == query.case_id:
+                    existing_case = c
+                    break
+                    
+    subject_id = existing_case["scammer_alias"] if existing_case else extracted_data["scammer_alias"]
+    
+    # 3. Generate graph nodes and edges via CorrelationEngine
     graph_elements = CorrelationEngine.correlate(
         subject_id=subject_id,
         resolved_entities=extracted_data["resolved_entities"],
@@ -209,14 +263,54 @@ async def investigate_entity(query: TargetQuery, background_tasks: BackgroundTas
     )
     extracted_data["graph_elements"] = graph_elements
     
-    # 3. Save to Neo4j database (async) and GRAPH_STORE in-memory fallback (sync)
+    # 4. Save to Neo4j database (async) and GRAPH_STORE in-memory fallback (sync)
     background_tasks.add_task(GraphWriter.write_to_neo4j, graph_elements)
     GraphWriter.write_in_memory(graph_elements, GRAPH_STORE, GRAPH_STORE_LOCK)
     
-    # 4. Record case ledger entry
-    case_entry = _record_case(query, extracted_data)
-    
-    # 5. Log audit trail
+    # 5. Record or merge case ledger entry
+    if existing_case:
+        with CASE_LOCK:
+            # Update indicator type/val if they were Manual placeholders
+            if existing_case.get("indicator_type") == "Manual":
+                existing_case["indicator_type"] = query.selector
+                existing_case["indicator_value"] = query.value
+                
+            # Merge raw indicators
+            for k in ["username", "email", "phone", "domain", "ip", "upi", "crypto"]:
+                existing_vals = set(existing_case.setdefault("raw_indicators", {}).setdefault(k, []))
+                new_vals = set(extracted_data.get("raw_indicators", {}).get(k, []))
+                existing_case["raw_indicators"][k] = sorted(list(existing_vals | new_vals))
+                
+            # Merge source hits
+            existing_hits = {h.get("snippet", "") + h.get("title", ""): h for h in existing_case.setdefault("source_hits", [])}
+            for h in extracted_data.get("source_hits", []):
+                key = h.get("snippet", "") + h.get("title", "")
+                if key not in existing_hits:
+                    existing_case["source_hits"].append(h)
+            existing_case["collector_hits"] = existing_case["source_hits"]
+            
+            # Merge Geolocation coordinates if new ones found
+            if "latitude" in extracted_data:
+                existing_case["latitude"] = extracted_data["latitude"]
+                existing_case["longitude"] = extracted_data["longitude"]
+                if "geo_country" in extracted_data:
+                    existing_case["geo_country"] = extracted_data["geo_country"]
+                    
+            # Merge resolved images
+            existing_images = set(existing_case.setdefault("resolved_images", []))
+            new_images = set(extracted_data.get("resolved_images", []))
+            existing_case["resolved_images"] = list(existing_images | new_images)
+
+            existing_case["observation_state"] = "observed"
+            existing_case["source_reliability"] = max(existing_case.get("source_reliability", 0.0), 0.85)
+            
+            _persist_case_ledger()
+        case_entry = existing_case
+        _append_audit("case_updated", case_entry)
+    else:
+        case_entry = _record_case(query, extracted_data)
+        
+    # 6. Log audit trail
     _append_audit(
         "investigation_completed",
         {
@@ -232,6 +326,17 @@ async def investigate_entity(query: TargetQuery, background_tasks: BackgroundTas
     # Filter out non-serializable objects (like resolved_entities) from JSON response payload
     serializable_extracted = {k: v for k, v in extracted_data.items() if k not in {"resolved_entities", "implicit_links"}}
     
+    # Update serialized extracted data to match the merged case structure
+    serializable_extracted["scammer_alias"] = case_entry["scammer_alias"]
+    serializable_extracted["raw_indicators"] = case_entry["raw_indicators"]
+    serializable_extracted["source_hits"] = case_entry["source_hits"]
+    serializable_extracted["collector_hits"] = case_entry["collector_hits"]
+    serializable_extracted["resolved_images"] = case_entry.get("resolved_images", [])
+    if "latitude" in case_entry:
+        serializable_extracted["latitude"] = case_entry["latitude"]
+        serializable_extracted["longitude"] = case_entry["longitude"]
+        serializable_extracted["geo_country"] = case_entry["geo_country"]
+        
     return {
         "status": "Success",
         "input": query.value,
@@ -289,7 +394,7 @@ async def serve_single_interface():
     react_index = dist_dir / "index.html"
     if react_index.exists():
         return HTMLResponse(react_index.read_text(encoding="utf-8"))
-    html_path = Path(__file__).with_name("index.html.html")
+    html_path = Path(__file__).with_name("index.html")
     if html_path.exists():
         return HTMLResponse(html_path.read_text(encoding="utf-8"))
     return HTMLResponse("<html><body><h1>Interface not found</h1></body></html>")

@@ -64,7 +64,7 @@ class IPCollector(BaseCollector):
 
         # 2. ip-api.com geolocation (free, no key needed)
         try:
-            url = f"http://ip-api.com/json/{ip}?fields=status,message,country,regionName,city,lat,lon,isp,org,as,query"
+            url = f"http://ip-api.com/json/{ip}?fields=status,message,country,countryCode,regionName,city,lat,lon,isp,org,as,query"
             resp = requests.get(url, timeout=6)
             if resp.status_code == 200:
                 data = resp.json()
@@ -74,9 +74,26 @@ class IPCollector(BaseCollector):
                     city = data.get("city", "")
                     region = data.get("regionName", "")
                     country = data.get("country", "")
+                    country_code = data.get("countryCode", "")
                     isp = data.get("isp", "")
                     org = data.get("org", "")
                     asn = data.get("as", "")
+                    flag_url = f"https://flagcdn.com/w160/{country_code.lower()}.png" if country_code else ""
+
+                    payload = {
+                        "ip": ip,
+                        "latitude": lat,
+                        "longitude": lon,
+                        "city": city,
+                        "region": region,
+                        "country": country,
+                        "country_code": country_code,
+                        "isp": isp,
+                        "org": org,
+                        "asn": asn,
+                    }
+                    if flag_url:
+                        payload["image_url"] = flag_url
 
                     observations.append(RawObservation(
                         entity_type="ip",
@@ -87,17 +104,7 @@ class IPCollector(BaseCollector):
                             f"IP {ip} geolocated to {city}, {region}, {country} | "
                             f"ISP: {isp} | Org: {org} | ASN: {asn}"
                         ),
-                        raw_payload={
-                            "ip": ip,
-                            "latitude": lat,
-                            "longitude": lon,
-                            "city": city,
-                            "region": region,
-                            "country": country,
-                            "isp": isp,
-                            "org": org,
-                            "asn": asn,
-                        }
+                        raw_payload=payload
                     ))
         except Exception as e:
             logger.warning(f"Geolocation lookup for {ip} failed: {e}")

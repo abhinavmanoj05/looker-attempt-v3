@@ -86,4 +86,15 @@ class DomainCollector(BaseCollector):
         except Exception as e:
             logger.warning(f"RDAP WHOIS query for {domain} failed: {e}")
 
+        # Add favicon observation
+        favicon_url = f"https://www.google.com/s2/favicons?domain={domain}&sz=128"
+        observations.append(RawObservation(
+            entity_type="domain",
+            value=domain,
+            source="favicon",
+            confidence=1.0,
+            evidence_text=f"Favicon resolved: {favicon_url}",
+            raw_payload={"image_url": favicon_url}
+        ))
+
         return observations
