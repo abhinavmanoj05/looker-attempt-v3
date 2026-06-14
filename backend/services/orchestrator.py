@@ -67,46 +67,84 @@ class IngestionOrchestrator:
         if normalized_selector not in self.collectors:
             normalized_selector = self._auto_detect(value)
 
+        # Track scanned and pending indicators
+        scanned_indicators = set()
+        pending_indicators = set()
+
+        # Add initial seed query
+        pending_indicators.add((normalized_selector, value.strip()))
+
         raw_observations: List[RawObservation] = []
 
-        # 1. Run primary collector
-        collector = self.collectors.get(normalized_selector)
-        if collector:
-            try:
-                logger.info(f"Running primary collector for {normalized_selector}: {value}")
-                raw_observations.extend(collector.collect(value))
-            except Exception as e:
-                logger.error(f"Collector for {normalized_selector} failed: {e}")
-        else:
-            logger.warning(f"No collector found for selector '{selector}' (normalized: '{normalized_selector}')")
-
-        # 2. Extract secondary indicators for single-depth correlation
-        secondary_queries: List[Tuple[str, str]] = []
         email_pattern = r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b"
-        ip_pattern = r"\b(\d{1,3}\.){3}\d{1,3}\b"
+        ip_pattern = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
         domain_pattern = r"\b([a-zA-Z0-9\-]+\.[a-zA-Z]{2,})\b"
+        phone_pattern = r"\+?[1-9]\d{9,14}"
 
-        for raw in raw_observations:
-            text = f"{raw.evidence_text} {str(raw.raw_payload)}"
+        MAX_DEPTH = 3
+        depth = 0
 
-            if normalized_selector == "username":
+        while pending_indicators and depth < MAX_DEPTH:
+            depth += 1
+            logger.info(f"OSINT Correlation Loop | Depth {depth} | Pending: {len(pending_indicators)}")
+
+            # Gather indicators to scan in this round
+            to_scan = list(pending_indicators)
+            pending_indicators.clear()
+
+            new_observations = []
+
+            # Process pending indicators (limit to 5 per round to prevent endless cycles or rate limits)
+            for sec_type, sec_val in to_scan[:5]:
+                indicator_key = (sec_type, sec_val.lower().strip())
+                if indicator_key in scanned_indicators:
+                    continue
+                scanned_indicators.add(indicator_key)
+
+                collector = self.collectors.get(sec_type)
+                if collector:
+                    try:
+                        logger.info(f"Recursive OSINT scan: {sec_type} -> {sec_val}")
+                        obs_list = collector.collect(sec_val)
+                        new_observations.extend(obs_list)
+                    except Exception as e:
+                        logger.error(f"Collector for {sec_type} -> {sec_val} failed: {e}")
+
+            # If no new observations were found in this round, stop
+            if not new_observations:
+                break
+
+            raw_observations.extend(new_observations)
+
+            # Extract new secondary indicators from new observations to queue for next depth level
+            for raw in new_observations:
+                text = f"{raw.evidence_text} {str(raw.raw_payload)}"
+
+                # Extract emails
                 for email in re.findall(email_pattern, text):
-                    secondary_queries.append(("email", email.strip().lower()))
-            if normalized_selector in ("username", "email", "domain"):
-                for ip in re.findall(ip_pattern, text):
-                    if not ip.startswith("10.") and not ip.startswith("192.168.") and not ip.startswith("127."):
-                        secondary_queries.append(("ip", ip.strip()))
+                    email_val = email.strip().lower()
+                    if ("email", email_val) not in scanned_indicators:
+                        pending_indicators.add(("email", email_val))
 
-        # Run secondary collectors (limit to 3)
-        unique_secondaries = list({(t, v): None for t, v in secondary_queries}.keys())[:3]
-        for sec_type, sec_val in unique_secondaries:
-            sec_collector = self.collectors.get(sec_type)
-            if sec_collector:
-                try:
-                    logger.info(f"Running secondary collector: {sec_type} -> {sec_val}")
-                    raw_observations.extend(sec_collector.collect(sec_val))
-                except Exception as e:
-                    logger.error(f"Secondary collector for {sec_type} failed: {e}")
+                # Extract IPs
+                for ip in re.findall(ip_pattern, text):
+                    ip_val = ip.strip()
+                    if not ip_val.startswith("10.") and not ip_val.startswith("192.168.") and not ip_val.startswith("127."):
+                        if ("ip", ip_val) not in scanned_indicators:
+                            pending_indicators.add(("ip", ip_val))
+
+                # Extract Phone numbers
+                for phone in re.findall(phone_pattern, text):
+                    phone_val = phone.strip()
+                    if ("phone", phone_val) not in scanned_indicators:
+                        pending_indicators.add(("phone", phone_val))
+
+                # Extract Domains
+                for domain in re.findall(domain_pattern, text):
+                    domain_val = domain.strip().lower()
+                    if "." in domain_val and not domain_val.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".json", ".js", ".css", ".html", ".txt")):
+                        if ("domain", domain_val) not in scanned_indicators:
+                            pending_indicators.add(("domain", domain_val))
 
         # 3. Normalize all observations
         normalized_obs: List[NormalizedObservation] = []
@@ -127,18 +165,24 @@ class IngestionOrchestrator:
             "phone": [], "ip": [], "upi": [], "crypto": []
         }
 
-        # Collect geolocation from IP entities
+        # Collect geolocation and names from entities
         geo_lat = None
         geo_lon = None
         geo_country = None
+        real_name = None
 
         for entity in resolved_entities:
             t = entity.entity_type
             if t in raw_indicators:
                 raw_indicators[t].append(entity.value)
-            # Extract geo from observations
+            # Extract name and location/geo from observations
             for obs in entity.observations:
                 payload = obs.raw_payload or {}
+                if payload.get("real_name") and not real_name:
+                    real_name = payload["real_name"]
+                if payload.get("location") and not geo_country:
+                    geo_country = payload["location"]
+
                 if obs.source == "ip_geolocation" and payload.get("latitude"):
                     geo_lat = payload["latitude"]
                     geo_lon = payload["longitude"]
@@ -183,6 +227,7 @@ class IngestionOrchestrator:
 
         result = {
             "scammer_alias": scammer_alias,
+            "real_name": real_name,
             "observation_state": "observed" if resolved_entities else "unresolved",
             "source_reliability": 0.85 if resolved_entities else 0.0,
             "associated_email": associated_email,

@@ -236,17 +236,66 @@ class UsernameCollector(BaseCollector):
 
             import re
             image_url = None
-            og_match = re.search(r'<meta[^>]*property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', content)
-            if og_match:
-                image_url = og_match.group(1)
-            else:
-                tw_match = re.search(r'<meta[^>]*name=["\']twitter:image["\'][^>]*content=["\']([^"\']+)["\']', content)
-                if tw_match:
-                    image_url = tw_match.group(1)
+            real_name = None
+            location = None
+
+            # 1. Try to parse response as JSON for API endpoints (e.g. Figma, GitHub APIs)
+            json_data = None
+            try:
+                if content.strip().startswith('{') or content.strip().startswith('['):
+                    json_data = json.loads(content)
+            except Exception:
+                pass
+
+            if json_data:
+                def extract_from_json(data):
+                    nonlocal image_url, real_name, location
+                    if isinstance(data, dict):
+                        # Find image url
+                        for img_key in ["img_url", "image_url", "avatar_url", "avatar", "profile_image_url"]:
+                            if img_key in data and isinstance(data[img_key], str) and data[img_key].startswith("http"):
+                                image_url = data[img_key]
+                                break
+                        if not image_url and "img_urls" in data and isinstance(data["img_urls"], dict):
+                            for k_size in ["500_500", "120_120", "original", "large"]:
+                                if k_size in data["img_urls"] and isinstance(data["img_urls"][k_size], str) and data["img_urls"][k_size].startswith("http"):
+                                    image_url = data["img_urls"][k_size]
+                                    break
+                        # Find name
+                        for name_key in ["name", "display_name", "fullName", "full_name"]:
+                            if name_key in data and isinstance(data[name_key], str) and data[name_key].strip():
+                                real_name = data[name_key].strip()
+                                break
+                        # Find location
+                        if "location" in data and isinstance(data["location"], str) and data["location"].strip():
+                            location = data["location"].strip()
+
+                        for val in data.values():
+                            extract_from_json(val)
+                    elif isinstance(data, list):
+                        for item in data:
+                            extract_from_json(item)
+
+                extract_from_json(json_data)
+
+            # 2. HTML fallback if no image/name extracted
+            if not image_url:
+                og_match = re.search(r'<meta[^>]*property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', content)
+                if og_match:
+                    image_url = og_match.group(1)
+                else:
+                    tw_match = re.search(r'<meta[^>]*name=["\']twitter:image["\'][^>]*content=["\']([^"\']+)["\']', content)
+                    if tw_match:
+                        image_url = tw_match.group(1)
+
+            # 3. Extract secondary patterns from text body
+            email_pattern = r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b"
+            emails_found = sorted(list(set(re.findall(email_pattern, content))))
 
             raw_payload = {
                 "site_name": name,
                 "url": pretty_url,
+                "uri_check": url,
                 "status_code": status,
                 "category": site.get("category", "social"),
             }
@@ -254,6 +303,20 @@ class UsernameCollector(BaseCollector):
                 if image_url.startswith("//"):
                     image_url = "https:" + image_url
                 raw_payload["image_url"] = image_url
+            if real_name:
+                raw_payload["real_name"] = real_name
+            if location:
+                raw_payload["location"] = location
+            if emails_found:
+                raw_payload["emails"] = emails_found
+
+            evidence_parts = [f"Claimed profile found on {name}: {pretty_url}"]
+            if real_name:
+                evidence_parts.append(f"Name: {real_name}")
+            if location:
+                evidence_parts.append(f"Location: {location}")
+            if emails_found:
+                evidence_parts.append(f"Emails: {', '.join(emails_found)}")
 
             # If we passed all missing checks and hit success codes:
             return RawObservation(
@@ -261,7 +324,7 @@ class UsernameCollector(BaseCollector):
                 value=username,
                 source=f"whatsmyname::{name.lower()}",
                 confidence=0.9,
-                evidence_text=f"Claimed profile found on {name}: {pretty_url}",
+                evidence_text=" · ".join(evidence_parts),
                 raw_payload=raw_payload
             )
 
@@ -270,10 +333,76 @@ class UsernameCollector(BaseCollector):
             return None
 
     def collect(self, username: str) -> List[RawObservation]:
+        import asyncio
+        import threading
+        from user_scanner.core import engine
+
         # Clean the username
         username = username.strip().lstrip("@")
         if not username:
             return []
+
+        # Start user_scanner checks concurrently in a separate thread/loop
+        user_scanner_observations = []
+        def run_user_scanner():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                # We scan the most useful OSINT categories
+                categories = ["social", "community", "creator", "dev", "gaming", "music"]
+                tasks = [engine.check_category(cat, username, is_email=False) for cat in categories]
+                nested_results = loop.run_until_complete(asyncio.gather(*tasks))
+                for sublist in nested_results:
+                    for r in sublist:
+                        data = r.to_dict()
+                        if data.get("status") == "Found":
+                            site_name = data.get("site_name", "Unknown")
+                            profile_url = data.get("url", "")
+                            extra = data.get("extra", {}) or {}
+                            
+                            image_url = extra.get("image") or extra.get("avatar") or None
+                            real_name = extra.get("fullname") or extra.get("name") or extra.get("display_name") or extra.get("screenname") or None
+                            loc = extra.get("location") or extra.get("country") or None
+                            
+                            raw_payload = {
+                                "site_name": site_name,
+                                "url": profile_url,
+                                "uri_check": profile_url,
+                                "status_code": 200,
+                                "category": data.get("category", "social").lower(),
+                            }
+                            if image_url:
+                                raw_payload["image_url"] = image_url
+                            if real_name:
+                                raw_payload["real_name"] = real_name
+                            if loc:
+                                raw_payload["location"] = loc
+                            if extra:
+                                raw_payload["extra_metadata"] = extra
+
+                            evidence_parts = [f"Claimed profile found on {site_name}: {profile_url}"]
+                            if real_name:
+                                evidence_parts.append(f"Name: {real_name}")
+                            if loc:
+                                evidence_parts.append(f"Location: {loc}")
+                            if "followers" in extra:
+                                evidence_parts.append(f"Followers: {extra['followers']}")
+
+                            user_scanner_observations.append(RawObservation(
+                                entity_type="username",
+                                value=username,
+                                source=f"user_scanner::{site_name.lower()}",
+                                confidence=0.95,
+                                evidence_text=" · ".join(evidence_parts),
+                                raw_payload=raw_payload
+                            ))
+            except Exception as ex:
+                logger.error(f"Error running user_scanner: {ex}")
+            finally:
+                loop.close()
+
+        scanner_thread = threading.Thread(target=run_user_scanner)
+        scanner_thread.start()
 
         # Scan the entire WhatsMyName database of 500+ websites!
         filtered_sites = self.sites if self.sites else FALLBACK_SITES
@@ -285,7 +414,6 @@ class UsernameCollector(BaseCollector):
                 executor.submit(self._check_site, site, username): site 
                 for site in filtered_sites
             }
-            
             for future in as_completed(future_to_site):
                 try:
                     res = future.result()
@@ -293,8 +421,34 @@ class UsernameCollector(BaseCollector):
                         results.append(res)
                 except Exception:
                     pass
-                    
-        return results
+
+        # Wait for user_scanner thread to complete
+        scanner_thread.join()
+
+        # Merge observations (prioritize user_scanner findings for richer metadata)
+        all_obs = user_scanner_observations + results
+        seen_sites = set()
+        final_results = []
+        for obs in all_obs:
+            site_key = obs.raw_payload.get("site_name", "").lower()
+            if site_key and site_key not in seen_sites:
+                seen_sites.add(site_key)
+                final_results.append(obs)
+
+        # Write successful links to a text file in the workspace root
+        try:
+            root_dir = Path(__file__).resolve().parents[2]
+            success_file = root_dir / "successful_uris.txt"
+            with open(success_file, "a", encoding="utf-8") as f:
+                f.write(f"\n--- Scan for '{username}' at {time.strftime('%Y-%m-%d %H:%M:%S')} (username_checker pull ups) ---\n")
+                for res in final_results:
+                    uri_chk = res.raw_payload.get("uri_check")
+                    if uri_chk:
+                        f.write(f"{uri_chk}\n")
+        except Exception as e:
+            logger.error(f"Failed to write successful URIs to file: {e}")
+
+        return final_results
 
 # Keep compatibility with original file exports
 def collect_username_hits(username: str, bundle_path: str | None = None) -> list[dict[str, Any]]:

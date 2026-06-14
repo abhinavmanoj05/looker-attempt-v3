@@ -343,6 +343,7 @@ export default function App() {
       
       // Select the newly created case
       setSelectedCaseId(caseData.id);
+      setLinkCaseId(caseData.id);
       setIntel(caseData);
       setSources(caseData.source_hits || []);
       setActiveTab('profile');
@@ -413,6 +414,9 @@ export default function App() {
       }
 
       setSelectedCaseId(data.case?.id || null);
+      if (data.case?.id) {
+        setLinkCaseId(data.case.id);
+      }
       setStatusMsg(`✅ Scan complete. ${extracted.source_hits?.length || 0} evidence sources collected. State: ${extracted.observation_state || 'observed'}.`);
       setStatusMode('success');
     } catch (err) {
@@ -429,6 +433,7 @@ export default function App() {
   // Load a historic case card
   function loadCase(c) {
     setSelectedCaseId(c.id);
+    setLinkCaseId(c.id);
     setIntel(c);
     setSources(c.source_hits || []);
     setActiveTab('profile');
@@ -449,6 +454,7 @@ export default function App() {
     setIntel(null);
     setTargetVal('');
     setSelectedCaseId(null);
+    setLinkCaseId('');
     setStatusMsg('Workspace cleared. Ready for new scan.');
     setStatusMode('idle');
     setActiveTab('graph');
@@ -666,7 +672,7 @@ export default function App() {
               📁 Case Ledger
             </button>
             <button className={`tab-btn ${activeTab === 'sources' ? 'active' : ''}`} onClick={() => setActiveTab('sources')}>
-              📋 Source Evidence
+              📋 Source Evidence ({sources.length})
             </button>
             <button className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`} onClick={() => setActiveTab('audit')}>
               🛡️ Audit Log
@@ -688,7 +694,7 @@ export default function App() {
                     <img src={intel.resolved_images && intel.resolved_images.length > 0 ? intel.resolved_images[0] : "/assets/dossier_avatar.png"} className="dossier-avatar-img" alt="Target Profile" />
                   </div>
                   <div className="profile-meta-info">
-                    <div className="profile-alias">Target Profile: {esc(intel.indicator_value)}</div>
+                    <div className="profile-alias">Target Profile: {esc(intel.real_name || intel.indicator_value)}</div>
                     <div className="profile-sub">Primary Identity: <span className="profile-sub-val">{esc(intel.indicator_type)}: {esc(intel.indicator_value)}</span></div>
                     <div className="profile-sub">Aliases: <span className="profile-sub-val">{(intel.raw_indicators?.username || []).join(', ') || 'None resolved'}</span></div>
                     
@@ -718,28 +724,36 @@ export default function App() {
                     
                     {profileSubTab === 'core' && (
                       <>
-                        {/* Personal Details Card */}
+                        {/* Core Identity Dossier Card */}
                         <div className="dossier-card">
                           <div className="dossier-card-title">
-                            Personal Details
-                            <span className="badge-confidence">Confidence</span>
+                            📁 Core Identity Dossier
+                            <span className="badge-confidence">OSINT Summary</span>
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                             <div className="dossier-row">
-                              <span className="dossier-label">Full Name</span>
-                              <span className="dossier-field-val">{esc(intel.indicator_value)}</span>
+                              <span className="dossier-label">👤 Username / Handle</span>
+                              <span className="dossier-field-val">{esc(intel.raw_indicators?.username?.join(', ') || intel.indicator_value)}</span>
                             </div>
                             <div className="dossier-row">
-                              <span className="dossier-label">Age</span>
-                              <span className="dossier-field-val">34 (Inferred)</span>
+                              <span className="dossier-label">🏷️ Full Name</span>
+                              <span className="dossier-field-val" style={{ color: 'var(--green)', fontWeight: 'bold' }}>{esc(intel.real_name || 'Not resolved')}</span>
                             </div>
                             <div className="dossier-row">
-                              <span className="dossier-label">DOB</span>
-                              <span className="dossier-field-val">12 April 1990 (Inferred)</span>
+                              <span className="dossier-label">📱 Phone Number</span>
+                              <span className="dossier-field-val">{esc(intel.raw_indicators?.phone?.join(', ') || 'Not resolved')}</span>
                             </div>
                             <div className="dossier-row">
-                              <span className="dossier-label">Location</span>
-                              <span className="dossier-field-val">{esc(intel.geo_country || 'Unknown')} (Verified via active geo)</span>
+                              <span className="dossier-label">📧 Email Address</span>
+                              <span className="dossier-field-val">{esc(intel.raw_indicators?.email?.join(', ') || 'Not resolved')}</span>
+                            </div>
+                            <div className="dossier-row">
+                              <span className="dossier-label">🖥️ IP Address</span>
+                              <span className="dossier-field-val">{esc(intel.raw_indicators?.ip?.join(', ') || 'Not resolved')}</span>
+                            </div>
+                            <div className="dossier-row">
+                              <span className="dossier-label">📍 Address / Location</span>
+                              <span className="dossier-field-val">{esc(intel.geo_country || 'Not resolved')}</span>
                             </div>
                           </div>
                         </div>

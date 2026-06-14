@@ -92,10 +92,80 @@ def _load_case_ledger():
 
 def _persist_case_ledger():
     try:
+        import re
+        from pathlib import Path
+        
+        email_pattern = r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b"
+        ip_pattern = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
+        phone_pattern = r"\+?[1-9]\d{9,14}"
+        
+        # Deep extract core fields for each case from its source hit list on save
+        for case_item in CASE_LEDGER:
+            raw = case_item.setdefault("raw_indicators", {})
+            emails = set(raw.setdefault("email", []))
+            phones = set(raw.setdefault("phone", []))
+            ips = set(raw.setdefault("ip", []))
+            
+            # Map primary indicator
+            val = case_item.get("indicator_value", "")
+            val_type = case_item.get("indicator_type", "").lower()
+            if "email" in val_type:
+                emails.add(val.strip().lower())
+            elif "phone" in val_type:
+                phones.add(re.sub(r"[^\d+]", "", val))
+            elif "ip" in val_type:
+                ips.add(val.strip())
+                
+            # Scan matches text/snippets/urls
+            for hit in case_item.get("source_hits", []):
+                text = f"{hit.get('title', '')} {hit.get('snippet', '')} {hit.get('url', '')}"
+                
+                for em in re.findall(email_pattern, text):
+                    emails.add(em.strip().lower())
+                for ip in re.findall(ip_pattern, text):
+                    if not ip.startswith("10.") and not ip.startswith("192.168.") and not ip.startswith("127."):
+                        ips.add(ip.strip())
+                for ph in re.findall(phone_pattern, text):
+                    phones.add(ph.strip())
+                    
+            raw["email"] = sorted(list(emails))
+            raw["phone"] = sorted(list(phones))
+            raw["ip"] = sorted(list(ips))
+            
+            # Extract Address / Geo Country from location tags in snippets
+            if not case_item.get("geo_country"):
+                for hit in case_item.get("source_hits", []):
+                    snippet = hit.get("snippet", "")
+                    match = re.search(r"Location:\s*([^\n·]+)", snippet)
+                    if match:
+                        case_item["geo_country"] = match.group(1).strip()
+                        break
+
+        # Save primary case_ledger
         with open(CASE_STORE_PATH, "w", encoding="utf-8") as fh:
             json.dump(CASE_LEDGER, fh, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+            
+        # Persist a simplified personinfo mapping (person_profiles.json) in the workspace root
+        root_dir = Path(__file__).resolve().parents[1]
+        profiles_path = root_dir / "person_profiles.json"
+        
+        profiles = []
+        for case_item in CASE_LEDGER:
+            raw = case_item.get("raw_indicators", {})
+            profiles.append({
+                "case": case_item.get("id"),
+                "username": ", ".join(raw.get("username", [])) or case_item.get("indicator_value", ""),
+                "fullname": case_item.get("real_name", "") or "",
+                "phone": ", ".join(raw.get("phone", [])) or "",
+                "email": ", ".join(raw.get("email", [])) or "",
+                "ip": ", ".join(raw.get("ip", [])) or "",
+                "address": case_item.get("geo_country", "") or ""
+            })
+            
+        with open(profiles_path, "w", encoding="utf-8") as fh:
+            json.dump(profiles, fh, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.error(f"Failed to persist case ledger/profiles: {e}")
 
 
 def _append_audit(event_type: str, payload: dict):
@@ -193,6 +263,7 @@ def _record_case(query, extracted_data):
         "collector_hits": extracted_data.get("collector_hits", []),
         "raw_indicators": extracted_data.get("raw_indicators", {}),
         "resolved_images": extracted_data.get("resolved_images", []),
+        "real_name": extracted_data.get("real_name"),
     }
     with CASE_LOCK:
         CASE_LEDGER.insert(0, case_entry)
@@ -301,6 +372,10 @@ async def investigate_entity(query: TargetQuery, background_tasks: BackgroundTas
             new_images = set(extracted_data.get("resolved_images", []))
             existing_case["resolved_images"] = list(existing_images | new_images)
 
+            # Merge real name if new one found
+            if "real_name" in extracted_data and extracted_data["real_name"]:
+                existing_case["real_name"] = extracted_data["real_name"]
+
             existing_case["observation_state"] = "observed"
             existing_case["source_reliability"] = max(existing_case.get("source_reliability", 0.0), 0.85)
             
@@ -332,6 +407,10 @@ async def investigate_entity(query: TargetQuery, background_tasks: BackgroundTas
     serializable_extracted["source_hits"] = case_entry["source_hits"]
     serializable_extracted["collector_hits"] = case_entry["collector_hits"]
     serializable_extracted["resolved_images"] = case_entry.get("resolved_images", [])
+    serializable_extracted["indicator_type"] = case_entry.get("indicator_type", "")
+    serializable_extracted["indicator_value"] = case_entry.get("indicator_value", "")
+    if "real_name" in case_entry:
+        serializable_extracted["real_name"] = case_entry["real_name"]
     if "latitude" in case_entry:
         serializable_extracted["latitude"] = case_entry["latitude"]
         serializable_extracted["longitude"] = case_entry["longitude"]
