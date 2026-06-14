@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyc.*
 
 # C extensions
 *.so
@@ -25,13 +26,6 @@ share/python-wheels/
 .installed.cfg
 *.egg
 
-# PyInstaller
-#  Usually these files are written by a python script, from where they will
-#  be copied to the target directory. in the case of a distributed binary, other
-#  files may also be written.
-*.manifest
-*.spec
-
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
@@ -51,29 +45,13 @@ coverage.xml
 .pytest_cache/
 cover/
 
-# Translations
-*.mo
-*.pot
-
-# Django stuff:
+# Django / Flask stuff:
 *.log
 local_settings.py
-db.sqlite3
 db.sqlite3-journal
-
-# Flask stuff:
-instance/
-.webassets-cache
-
-# Scrapy stuff:
-.scrapy
 
 # Sphinx documentation
 docs/_build/
-
-# PyBuilder
-.pybuilder/
-target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
@@ -82,25 +60,6 @@ target/
 profile_default/
 ipython_config.py
 
-# pyenv
-#   For a library or package, you might want to ignore these files since the code is
-#   intended to run in multiple environments; otherwise, check them in:
-# .python-version
-
-# pipenv
-#   According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
-#   However, in case of collaboration, if the platform does not support the same version of python, this file may not be needed.
-# Pipfile.lock
-
-# poetry
-#   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
-#   poetry.lock
-
-# pdm
-#   Similar to Pipfile.lock, it is generally recommended to include pdm.lock in version control.
-# .pdm-python.path
-# .pdm-db/
-
 # PEP 582; imported packages for Tooling
 __pypackages__/
 
@@ -108,11 +67,9 @@ __pypackages__/
 celerybeat-schedule
 celerybeat.pid
 
-# SageMath parsed files
-*.sage.py
-
 # Environments
 .env
+.env.*
 .venv
 env/
 venv/
@@ -120,33 +77,20 @@ ENV/
 env.bak/
 venv.bak/
 
-# Spyder project settings
-.spyderproject
-.spyproject
-
-# Rope project settings
-.ropeproject
-
-# mkdocs documentation
-/site
-
-# mypy
-.mypy_cache/
-.dmypy.json
-dmypy.json
-
-# Pyre type checker
-.pyre/
-
-# pytype
-.pytype/
-
-# Cython debug symbols
-cython_debug/
-
-# OS metadata
+# Editor / OS files
 .DS_Store
 Thumbs.db
+.idea/
+.vscode/
+.spyderproject
+.spyproject
+.ropeproject
+
+# Node / frontend dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
 
 # Databases & local environment files
 *.db
@@ -156,3 +100,13 @@ Thumbs.db
 *.html
 logs/
 uploads/
+audit_log.jsonl
+case_ledger.json
+
+# Project-generated artifacts
+intel_self_trainer.pkl
+
+# Temporary scratch files
+scratch/
+*.tmp
+*.temp
